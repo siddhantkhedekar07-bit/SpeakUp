@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { getRandomTopic, CATEGORIES, DIFFICULTIES } from "../data/topics";
 import useSpeechRecognition from "../hooks/useSpeechRecognition";
+import { analyzeSpeech } from "../services/api";
 import TopicCard from "../components/TopicCard";
 import Timer from "../components/Timer";
 import MicButton from "../components/MicButton";
 import TranscriptBox from "../components/TranscriptBox";
 import MetricCards from "../components/MetricCards";
+import FeedbackCard from "../components/FeedbackCard";
+import FollowUpCard from "../components/FollowUpCard";
 
 const DURATIONS = [1, 2, 3, 5, 10];
 
@@ -19,12 +22,35 @@ export default function Practice() {
   const [timerRunning, setTimerRunning] = useState(false);
   const [sessionElapsed, setSessionElapsed] = useState(0);
   const [showMetrics, setShowMetrics] = useState(false);
+  const [analysis, setAnalysis] = useState({ status: "idle" }); // idle | loading | done | error | empty
   const intervalRef = useRef(null);
   const remainingRef = useRef(remaining);
   remainingRef.current = remaining;
+  const lastSessionRef = useRef(null); // { text, elapsed } for retries
 
   const { transcript, isListening, start, stop, reset, error, supported } =
     useSpeechRecognition();
+  const transcriptRef = useRef(transcript);
+  transcriptRef.current = transcript;
+
+  const runAnalysis = async (text, elapsed) => {
+    if (!text.trim()) {
+      setAnalysis({ status: "empty" });
+      return;
+    }
+    lastSessionRef.current = { text: text.trim(), elapsed };
+    setAnalysis({ status: "loading" });
+    try {
+      const data = await analyzeSpeech({
+        topic: topic?.text || "",
+        transcript: text.trim(),
+        durationSec: Math.max(1, Math.round(elapsed)),
+      });
+      setAnalysis({ status: "done", data });
+    } catch (err) {
+      setAnalysis({ status: "error", message: err.message });
+    }
+  };
 
   // Countdown ticks while running; auto-finish at 00:00
   useEffect(() => {
@@ -36,13 +62,16 @@ export default function Practice() {
         setRemaining(0);
         setTimerRunning(false);
         stop();
-        setSessionElapsed(durationSec);
+        const elapsed = durationSec;
+        setSessionElapsed(elapsed);
         setShowMetrics(true);
+        runAnalysis(transcriptRef.current, elapsed);
       } else {
         setRemaining(r);
       }
     }, 1000);
     return () => clearInterval(intervalRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timerRunning, durationSec, stop]);
 
   const handleGetTopic = () => {
@@ -65,9 +94,11 @@ export default function Practice() {
 
   const endSession = () => {
     // Freeze elapsed time = selected duration minus remaining
-    setSessionElapsed(durationSec - remainingRef.current);
+    const elapsed = durationSec - remainingRef.current;
+    setSessionElapsed(elapsed);
     setTimerRunning(false);
     setShowMetrics(true);
+    runAnalysis(transcriptRef.current, elapsed);
   };
 
   const handleMicToggle = () => {
@@ -79,10 +110,27 @@ export default function Practice() {
       setRemaining(durationSec);
       setSessionElapsed(0);
       setShowMetrics(false);
+      setAnalysis({ status: "idle" });
       start();
       setTimerRunning(true);
     }
   };
+
+  const handleRetry = () => {
+    if (lastSessionRef.current) {
+      const { text, elapsed } = lastSessionRef.current;
+      setAnalysis({ status: "loading" });
+      analyzeSpeech({
+        topic: topic?.text || "",
+        transcript: text,
+        durationSec: Math.max(1, Math.round(elapsed)),
+      })
+        .then((data) => setAnalysis({ status: "done", data }))
+        .catch((err) => setAnalysis({ status: "error", message: err.message }));
+    }
+  };
+
+  const serverMetrics = analysis.status === "done" ? analysis.data.metrics : null;
 
   return (
     <div className="page stage">
@@ -156,7 +204,47 @@ export default function Practice() {
         <TranscriptBox transcript={transcript} />
 
         {showMetrics && !isListening && (
-          <MetricCards transcript={transcript} seconds={sessionElapsed} />
+          <>
+            {serverMetrics ? (
+              <MetricCards
+                transcript={transcript}
+                seconds={sessionElapsed}
+                metrics={serverMetrics}
+              />
+            ) : (
+              <MetricCards transcript={transcript} seconds={sessionElapsed} />
+            )}
+
+            {analysis.status === "loading" && (
+              <p className="mic-status" style={{ color: "var(--teal-soft)" }}>
+                ✨ Analyzing your speech…
+              </p>
+            )}
+
+            {analysis.status === "empty" && (
+              <div className="mic-error">No speech detected, try again.</div>
+            )}
+
+            {analysis.status === "error" && (
+              <div className="mic-error">
+                {analysis.message}
+                <div style={{ marginTop: "0.8rem" }}>
+                  <button className="btn btn--ghost" onClick={handleRetry}>
+                    Try again
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {analysis.status === "done" && analysis.data.feedback && (
+              <>
+                <FeedbackCard metrics={analysis.data.metrics} feedback={analysis.data.feedback} />
+                {analysis.data.feedback.follow_up_question && (
+                  <FollowUpCard question={analysis.data.feedback.follow_up_question} />
+                )}
+              </>
+            )}
+          </>
         )}
       </div>
     </div>

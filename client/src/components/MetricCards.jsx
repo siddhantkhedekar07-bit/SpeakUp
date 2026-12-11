@@ -1,9 +1,11 @@
 import { countWords, calcWpm, countFillers } from "../utils/metrics";
 
-export default function MetricCards({ transcript, seconds }) {
-  const words = countWords(transcript);
-  const wpm = calcWpm(transcript, seconds);
-  const { total, breakdown } = countFillers(transcript);
+export default function MetricCards({ transcript, seconds, metrics }) {
+  // Prefer server-computed metrics when available
+  const words = metrics?.wordCount ?? countWords(transcript);
+  const wpm = metrics?.wpm ?? calcWpm(transcript, seconds);
+  const fillerCount = metrics?.fillerCount ?? countFillers(transcript).total;
+  const breakdown = metrics?.fillerBreakdown ?? countFillers(transcript).breakdown;
 
   return (
     <div className="metrics">
@@ -16,9 +18,9 @@ export default function MetricCards({ transcript, seconds }) {
         <div className="metric-card__label">WPM</div>
       </div>
       <div className="metric-card">
-        <div className="metric-card__value">{total}</div>
+        <div className="metric-card__value">{fillerCount}</div>
         <div className="metric-card__label">Fillers</div>
-        {total > 0 && (
+        {fillerCount > 0 && (
           <div className="metric-card__sub">
             {Object.entries(breakdown).map(([word, count]) => (
               <span key={word}>
